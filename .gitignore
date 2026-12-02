@@ -12,6 +12,7 @@ venv/
 
 # Cache & Temp-Dateien
 .cache_ocr/
+cache_test*/
 temp_*
 .temp_*
 .DS_Store
@@ -25,6 +26,8 @@ archiv/
 test.png
 test_scan.pdf
 inbox/
+testbelege_*/
+test_jacek.py
 
 # Generierte Ordner & Medien im Root
 anonymisiert/

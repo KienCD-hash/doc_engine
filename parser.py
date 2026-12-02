@@ -81,8 +81,12 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
     if barcode_match and not invoice_number:
         invoice_number = barcode_match.group(1)
 
-    # Spezialfall: Parkschein / Kurzbeleg mit schlichter "Nr. 1677" (mind. 4 Ziffern gegen Hausnummern)
-    nr_match = re.search(r"\bNr\.?[\s.:#-]*(\d{4,})\b", text, re.IGNORECASE)
+    # Spezialfall: Parkschein / Kurzbeleg mit schlichter "Nr. 1677" (mind. 4 Ziffern; keine Steuer-/Tel-Nr.)
+    nr_match = re.search(
+        r"(?<!St-)(?<!USt-)(?<!NSt-)(?<!Steuer-)(?<!Tel-)(?<!Fax-)\bNr\.?[\s.:#-]*(\d{4,})\b",
+        text,
+        re.IGNORECASE,
+    )
     if nr_match and not invoice_number:
         invoice_number = nr_match.group(1)
 
@@ -100,7 +104,7 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
             r"BNr|"
             r"Re[tf]erenz(?:nummer|nr\.?)?|"
             r"TSE[\-\s]*(?:Transaktion|Transaktionsnummer))"
-            r"[\s.:#-]*\n*(?:[^\d\n]+\n*)*?([A-Za-z0-9\-]*\d+[A-Za-z0-9\-]*)"
+            r"[\s.:#-]*\n*(?:(?:[^\d\n]+|\b\d{1,2}:\d{2}(?:\s*Uhr)?|\b\d{2}\.\d{2}\.(?:\d{2,4})?)[\s\n]*)*?([A-Za-z0-9\-]*\d+[A-Za-z0-9\-]*)\b(?!:\d{2}|\.\d{2}\.|[,.]\s*\d{1,2}\b)"
         )
         for m in re.finditer(inv_pattern, text, re.IGNORECASE):
             candidate = m.group(1).strip()
@@ -123,17 +127,39 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
             if len(candidate) >= 3 or not candidate.isdigit():
                 invoice_number = candidate
 
+    # Fallback für niederländische Belege ("Bon-/Rek.nr. : 1")
+    if not invoice_number:
+        rek_match = re.search(r"\b(?:Bon-/)?Rek\.?\s*nr\.?[\s.:#-]*([A-Za-z0-9\-]*\d+[A-Za-z0-9\-]*)", text, re.IGNORECASE)
+        if rek_match:
+            invoice_number = rek_match.group(1).strip()
+
+    # Fallback für Fahrkarten ohne Nr.-Label (z. B. UBB/DB "Vkst: 24123 000343 300177", DB 457068-41, BSAG/NVV 4-stellig)
+    if not invoice_number:
+        vkst_match = re.search(r"\bVkst[\s.:#-]*(\d+(?:\s+\d+){1,3})", text, re.IGNORECASE)
+        if vkst_match:
+            invoice_number = re.sub(r"\s+", " ", vkst_match.group(1).strip())
+        elif re.search(r"EinzelTicket|Einzelfahrkarte|Einzelfahrschein|TagesTicket|Fahrschein|Fahrkarte|Einfache\s+Fahrt|\bVBN\b", text, re.IGNORECASE):
+            db_nr = re.search(r"\b(\d{6}-\d{2})\b", text)
+            serial_nr = re.search(r"\b(\d{12,20})\b", text)
+            standalone_nr = re.search(r"(?m)^\s*(\d{4,8})\s*$", text)
+            if db_nr:
+                invoice_number = db_nr.group(1)
+            elif serial_nr:
+                invoice_number = serial_nr.group(1)
+            elif standalone_nr:
+                invoice_number = standalone_nr.group(1)
+
     if not invoice_number:
         return None
 
-    # 2. Datum ermitteln: Zuerst 4-stelliges Jahr (20xx), um Verwechslungen mit Uhrzeiten (12:51) auszuschließen
+    # 2. Datum ermitteln: Zuerst 4-stelliges Jahr (20xx, auch bei Zeilenumbruch in der Jahreszahl)
     date_match = re.search(
-        r"\b(0?[1-9]|[12]\d|3[01])\.\s*(0?[1-9]|1[0-2])\s*\.?\s*(20\d{2}|19\d{2})", text
+        r"\b(0?[1-9]|[12]\d|3[01])\.\s*(0?[1-9]|1[0-2])\s*\.?\s*(20\d\n?\d|19\d\n?\d)", text
     )
     if date_match:
         day = date_match.group(1).zfill(2)
         month = date_match.group(2).zfill(2)
-        year = date_match.group(3)
+        year = re.sub(r"\s+", "", date_match.group(3))
         iso_date = f"{year}-{month}-{day}"
     else:
         # Fallback: 2-stelliges Jahr (aber nicht direkt von ':' gefolgt, um Uhrzeiten zu ignorieren)
@@ -151,7 +177,30 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
             if tse_date_match:
                 iso_date = f"{tse_date_match.group(1)}-{tse_date_match.group(2)}-{tse_date_match.group(3)}"
             else:
-                iso_date = None
+                # Rettungsanker 2: Schrägstrich-Datum (z. B. NL "26/3/2012")
+                slash_date_match = re.search(
+                    r"\b(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])/(20\d{2}|19\d{2})\b",
+                    text,
+                )
+                if slash_date_match:
+                    day = slash_date_match.group(1).zfill(2)
+                    month = slash_date_match.group(2).zfill(2)
+                    iso_date = f"{slash_date_match.group(3)}-{month}-{day}"
+                else:
+                    # Rettungsanker 3: Datum hinter "Datum"/"Leistungsdatum" bei OCR-Punktverlust (z. B. 310714, 31,0714)
+                    datum_label_match = re.search(
+                        r"(?:Datum|Leistungsdatum)[\s:]*\n*\s*(0[1-9]|[12]\d|3[01])[.,\- ]?(0[1-9]|1[0-2])[.,\- ]?(20\d{2}|19\d{2}|\d{2})\b",
+                        text,
+                        re.IGNORECASE,
+                    )
+                    if datum_label_match:
+                        day = datum_label_match.group(1).zfill(2)
+                        month = datum_label_match.group(2).zfill(2)
+                        yr = datum_label_match.group(3)
+                        year = yr if len(yr) == 4 else f"20{yr}"
+                        iso_date = f"{year}-{month}-{day}"
+                    else:
+                        iso_date = None
 
     if not iso_date:
         return None
@@ -184,10 +233,10 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
             if valid_card_vals:
                 total_amount = max(valid_card_vals)
 
-    # C) BackWerk-Muster: 'Total' für Barzahler ohne nachfolgendes Kartenterminal
+    # C) BackWerk-Muster: 'Total' / 'Totaal' / 'Fahrpreis' für Barzahler ohne nachfolgendes Kartenterminal
     if not total_amount:
         total_match = re.search(
-            rf"\bTotal\b[\s:•\-\*]*(?:[^\d\n]+\n)?\s*(?:EUR|€)?[\s:•\-\*]*({AMOUNT_PATTERN})",
+            rf"\b(?:Total|Totaal|Fahrpreis)\b[\s:•\-\*]*(?:[^\d\n]+\n)?\s*(?:EUR|€)?[\s:•\-\*]*({AMOUNT_PATTERN})",
             text,
             re.IGNORECASE,
         )
@@ -275,15 +324,31 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
                 candidates.append(val)
         if candidates:
             total_amount = max(candidates)
-    # G) Fallback: Euro-Symbol direkt beim Betrag (z. B. Parkschein "€ \n 2.00")
+    # G) Fallback: Euro-Symbol vor oder hinter dem Betrag (z. B. "€ \n 2.00", "EUR**21,30" oder "*16.00 €")
     if not total_amount:
         euro_match = re.search(
-            rf"(?:EUR|€)\s*\n*\s*({AMOUNT_PATTERN})",
+            rf"(?:EUR|€)[\s\*\n]*({AMOUNT_PATTERN})",
             text,
             re.IGNORECASE,
         )
+        if not euro_match:
+            euro_match = re.search(
+                rf"\b({AMOUNT_PATTERN})[\s\*]*(?:EUR\b|€)",
+                text,
+                re.IGNORECASE,
+            )
         if euro_match:
             total_amount = normalize_amount(euro_match.group(1))
+
+    # H) Fallback: Betrag unmittelbar vor "Bezahlt" (Parkscheine ohne EUR-Symbol)
+    if not total_amount:
+        bezahlt_match = re.search(
+            rf"(?<!\d\.)\b({AMOUNT_PATTERN})(?:[^\n]*\n){{0,1}}\s*Bezahlt\b",
+            text,
+            re.IGNORECASE,
+        )
+        if bezahlt_match:
+            total_amount = normalize_amount(bezahlt_match.group(1))
 
     if not total_amount:
         return None
