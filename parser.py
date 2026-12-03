@@ -100,7 +100,7 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
             r"Trace[\-\s]*(?:nummer|nr\.?)?|"
             r"Bele[gs][\-\s]*(?:s?nummer|s?nr\.?)?|"
             r"Buchung[\-\s]*(?:s?code|s?nummer|s?nr\.?)?|"
-            r"(?:Kassen[\-\s]*)?bo[rn][\-\s]*(?:s?nummer|s?nr\.?)?|"
+            r"(?:Kassen[\-\s]*)?bo[rn](?:\b|[\-\s]*(?:s?nummer|s?nr\.?))|"
             r"BNr|"
             r"Re[tf]erenz(?:nummer|nr\.?)?|"
             r"TSE[\-\s]*(?:Transaktion|Transaktionsnummer))"
@@ -129,16 +129,18 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
 
     # Fallback für niederländische Belege ("Bon-/Rek.nr. : 1")
     if not invoice_number:
-        rek_match = re.search(r"\b(?:Bon-/)?Rek\.?\s*nr\.?[\s.:#-]*([A-Za-z0-9\-]*\d+[A-Za-z0-9\-]*)", text, re.IGNORECASE)
+        rek_match = re.search(
+            r"\b(?:Bon-/)?Rek\.?\s*nr\.?[\s.:#-]*([A-Za-z0-9\-]*\d+[A-Za-z0-9\-]*)", text, re.IGNORECASE)
         if rek_match:
             invoice_number = rek_match.group(1).strip()
 
     # Fallback für Fahrkarten ohne Nr.-Label (z. B. UBB/DB "Vkst: 24123 000343 300177", DB 457068-41, BSAG/NVV 4-stellig)
     if not invoice_number:
-        vkst_match = re.search(r"\bVkst[\s.:#-]*(\d+(?:\s+\d+){1,3})", text, re.IGNORECASE)
+        vkst_match = re.search(
+            r"\bVkst[\s.:#-]*(\d+(?:\s+\d+){1,3})", text, re.IGNORECASE)
         if vkst_match:
             invoice_number = re.sub(r"\s+", " ", vkst_match.group(1).strip())
-        elif re.search(r"EinzelTicket|Einzelfahrkarte|Einzelfahrschein|TagesTicket|Fahrschein|Fahrkarte|Einfache\s+Fahrt|\bVBN\b", text, re.IGNORECASE):
+        elif re.search(r"EinzelTicket|Einzelfahrkarte|Einzelfahrschein|TagesTicket|Tageskarte|Fahrschein|Fahrkarte|Einfache\s+Fahrt|\bVBN\b", text, re.IGNORECASE):
             db_nr = re.search(r"\b(\d{6}-\d{2})\b", text)
             serial_nr = re.search(r"\b(\d{12,20})\b", text)
             standalone_nr = re.search(r"(?m)^\s*(\d{4,8})\s*$", text)
@@ -290,7 +292,7 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
     if not total_amount:
         candidates = []
         pattern_multi = (
-            r"(?:\b(?:Total|Gesamt(?:betrag|summe)?|Endbetrag|Rechnungsbetrag|Zahlbetrag|Brutto(?:betrag)?|zu\s*zahlen|girocard|Kartenzahlung)\b|Summe(?!\s*(?:mwst|netto|steuer))|Betrag)"
+            r"(?:\b(?:Total|Gesamt(?:betrag|summe)?|Endbetrag|Rechnungsbetrag|Zahlbetrag|Brutto(?:betrag)?|zu\s*zahlen|girocard|Kartenzahlung)\b|Summe(?!\s*(?:mwst|netto|steuer|gezahlt))|Betrag)"
             r"(?!\s*(?:mwst|netto|steuer|rabatt|gespart|preisvorteil|ersparnis))"
             r"[\s:•\-\*]*(?:EUR|€)?[\s:•\-\*]*\n*(?:[^\n]+\n){0,3}?\s*"
             r"((?:(?:EUR|€)?[\s:•\-\*]*" +
@@ -313,7 +315,7 @@ def parse_invoice(text: str) -> Optional[Dict[str, Any]]:
     if not total_amount:
         candidates = []
         pattern_single = (
-            r"(?:\b(?:Total|Gesamt(?:betrag|summe)?|Endbetrag|Rechnungsbetrag|Zahlbetrag|Brutto(?:betrag)?|zu\s*zahlen|girocard|Kartenzahlung)\b|Summe(?!\s*(?:mwst|netto|steuer))|Betrag)"
+            r"(?:\b(?:Total|Gesamt(?:betrag|summe)?|Endbetrag|Rechnungsbetrag|Zahlbetrag|Brutto(?:betrag)?|zu\s*zahlen|girocard|Kartenzahlung)\b|Summe(?!\s*(?:mwst|netto|steuer|gezahlt))|Betrag)"
             r"(?!\s*(?:mwst|netto|steuer|rabatt|gespart|preisvorteil|ersparnis))"
             r"[\s:•\-\*]*(?:[^\n]+\n){0,3}?\s*(?:EUR|€)?[\s:•\-\*]*(" +
             AMOUNT_PATTERN + r")"
